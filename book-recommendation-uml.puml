@@ -1,0 +1,231 @@
+@startuml BookRecommendationApp
+allowmixing
+title Book Recommendation App - Distributed UML Design
+skinparam packageStyle rectangle
+skinparam classAttributeIconSize 0
+hide empty members
+
+legend right
+  Seven patterns:
+  1. Singleton       AppConfig
+  2. Factory Method  BookFactory
+  3. Adapter         OpenLibraryAdapter
+  4. Facade          BookServiceFacade
+  5. Strategy        RecommendationStrategy
+  6. Command         FavoriteBookCommand
+  7. Observer        FavoriteEventListener / LoggingService
+endlegend
+
+package "Client (terminal)" {
+  class Driver <<entry point>> {
+    +main(args: String[]): void
+  }
+  class ConsoleUI {
+    +run(): void
+  }
+  class BookClient {
+    -baseUrl: String
+    +searchBooks(query: String): List<Book>
+    +getFavorites(): List<Book>
+    +addFavorite(bookId: String): void
+    +removeFavorite(bookId: String): void
+    +rateBook(bookId: String, score: int): void
+  }
+  Driver --> ConsoleUI
+  ConsoleUI --> BookClient
+}
+
+package "Book Service (server)" {
+  class BookRecommendationServer <<server>>
+  class BookController <<REST controller>> {
+    +GET /books/search(query): List<Book>
+  }
+  class FavoriteController <<REST controller>> {
+    +GET /favorites(): List<Book>
+    +POST /favorites(bookId): void
+    +DELETE /favorites/{id}: void
+  }
+  class RatingController <<REST controller>> {
+    +POST /ratings(bookId, score): void
+  }
+  class BookServiceFacade <<Facade>> {
+    +searchBooks(query: String): List<Book>
+    +viewDetails(bookId: String): Book
+    +getRecommendations(userId: int): List<Book>
+    +favoriteBook(userId: int, bookId: String): void
+    +removeFavorite(userId: int, bookId: String): void
+    +rateBook(userId: int, bookId: String, score: int): void
+  }
+  class CommandInvoker {
+    +execute(command: Command): void
+  }
+  interface Command <<Command>> {
+    +execute(): void
+  }
+  class FavoriteBookCommand <<Command>> {
+    -userId: int
+    -bookId: String
+    +execute(): void
+  }
+  class AppConfig <<Singleton>> {
+    -instance: AppConfig
+    -openLibraryUrl: String
+    -rabbitMqUrl: String
+    +getInstance(): AppConfig
+  }
+  class BookFactory <<Factory Method>> {
+    +fromOpenLibrary(dto: OpenLibraryBookDTO): Book
+  }
+  interface BookProvider {
+    +search(query: String): List<Book>
+    +findById(id: String): Book
+  }
+  class OpenLibraryAdapter <<Adapter>> {
+    -apiUrl: String
+    +search(query: String): List<Book>
+    +findById(id: String): Book
+  }
+  class BookRepository {
+    +findById(id: String): Book
+    +save(book: Book): void
+  }
+  class FavoriteRepository {
+    +findByUser(userId: int): List<Book>
+    +add(userId: int, bookId: String): void
+    +remove(userId: int, bookId: String): void
+  }
+  class RatingRepository {
+    +save(rating: Rating): void
+  }
+  interface RecommendationStrategy <<Strategy>> {
+    +recommend(userId: int): List<Book>
+  }
+  class GenreRecommendationStrategy <<Concrete Strategy>>
+  class PopularityRecommendationStrategy <<Concrete Strategy>>
+  class RecommendationService {
+    -strategy: RecommendationStrategy
+    +setStrategy(strategy: RecommendationStrategy): void
+    +recommend(userId: int): List<Book>
+  }
+  interface FavoriteEventListener <<Observer>> {
+    +onFavorite(event: FavoriteEvent): void
+  }
+  class FavoriteEventPublisher <<Subject>> {
+    -listeners: List<FavoriteEventListener>
+    +subscribe(listener: FavoriteEventListener): void
+    +publish(event: FavoriteEvent): void
+  }
+  class FavoriteEvent {
+    +userId: int
+    +bookTitle: String
+  }
+  class RabbitMQPublisher {
+    +publish(event: FavoriteEvent): void
+  }
+  class User {
+    +id: int
+    +name: String
+  }
+  class Book {
+    +id: String
+    +title: String
+    +authors: String
+    +description: String
+  }
+  class Rating {
+    +userId: int
+    +bookId: String
+    +score: int
+  }
+  class OpenLibraryBookDTO
+
+  BookRecommendationServer --> BookController
+  BookRecommendationServer --> FavoriteController
+  BookRecommendationServer --> RatingController
+  BookController --> BookServiceFacade
+  FavoriteController --> BookServiceFacade
+  RatingController --> BookServiceFacade
+  BookServiceFacade --> BookProvider
+  BookServiceFacade --> BookRepository
+  BookServiceFacade --> FavoriteRepository
+  BookServiceFacade --> RatingRepository
+  BookServiceFacade --> RecommendationService
+  BookServiceFacade --> CommandInvoker
+  CommandInvoker --> Command
+  Command <|.. FavoriteBookCommand
+  FavoriteBookCommand --> FavoriteRepository
+  FavoriteBookCommand --> FavoriteEventPublisher
+  BookProvider <|.. OpenLibraryAdapter
+  OpenLibraryAdapter --> BookFactory
+  BookFactory --> Book
+  RecommendationService --> RecommendationStrategy
+  RecommendationStrategy <|.. GenreRecommendationStrategy
+  RecommendationStrategy <|.. PopularityRecommendationStrategy
+  FavoriteEventPublisher --> FavoriteEventListener
+  FavoriteEventPublisher --> RabbitMQPublisher
+  FavoriteEventPublisher --> FavoriteEvent
+  AppConfig ..> OpenLibraryAdapter
+  AppConfig ..> RabbitMQPublisher
+}
+
+package "Messaging and Logging (separate service)" {
+  queue "RabbitMQ\n(book.favorite queue)" as RabbitMQ
+  class LoggingService <<Observer>> {
+    +onFavorite(event: FavoriteEvent): void
+    +writeLog(message: String): void
+  }
+  RabbitMQPublisher --> RabbitMQ : publish JSON event
+  RabbitMQ --> LoggingService : consume event
+  LoggingService ..> FavoriteEventListener
+}
+
+package "External service" {
+  cloud "Open Library REST API" as OpenLibrary
+  OpenLibraryAdapter --> OpenLibrary : HTTPS GET
+}
+
+note right of FavoriteBookCommand
+  A favorite request becomes a command.
+  The command updates favorites and publishes
+  FavoriteEvent(userId, bookTitle).
+end note
+
+note right of LoggingService
+  Example log:
+  "User 5 favorited Dune"
+end note
+
+newpage
+title Main Request Flows
+actor User
+participant "ConsoleUI\n(client)" as UI
+participant "BookClient\n(client)" as Client
+participant "BookController\n(server)" as BC
+participant "BookServiceFacade" as Facade
+participant "OpenLibraryAdapter" as Adapter
+participant "RabbitMQ" as MQ
+participant "LoggingService" as Logger
+User -> UI : search / favorite / rate
+UI -> Client : invoke operation
+Client -> BC : HTTP REST request
+alt Search books
+  BC -> Facade : searchBooks(query)
+  Facade -> Adapter : search(query)
+  Adapter -> Adapter : call Open Library API
+  Adapter --> Facade : List<Book>
+  Facade --> BC : results
+  BC --> Client : HTTP response
+else Favorite a book
+  BC -> Facade : favoriteBook(userId, bookId)
+  Facade -> Facade : execute FavoriteBookCommand
+  Facade -> MQ : publish FavoriteEvent
+  MQ -> Logger : deliver event
+  Logger -> Logger : write "User 5 favorited Dune"
+  Facade --> BC : 201 Created
+  BC --> Client : HTTP response
+else Rate a book
+  BC -> Facade : rateBook(userId, bookId, score)
+  Facade --> BC : 201 Created
+  BC --> Client : HTTP response
+end
+@enduml
